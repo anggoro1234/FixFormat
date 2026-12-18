@@ -1,20 +1,23 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# AngkaFix — Indonesian Excel Locale Normalizer
 
-# Run and deploy your AI Studio app
+Aplikasi web 100% *client-side* untuk menormalisasi format angka Indonesia pada file Excel (`.xlsx`, `.xls`) dan `.csv` menjadi angka standar internasional yang aman untuk rumus (`SUM`, `AVERAGE`, `SUMIFS`).
 
-This contains everything you need to run your app locally.
+## Menjalankan di Lokal
 
-View your app in AI Studio: https://ai.studio/apps/3ad75071-0b90-40b9-8d74-89d0be717ed5
+**Prasyarat:** Node.js
 
-## Run Locally
+```bash
+npm install
+npm run dev
+```
 
-**Prerequisites:**  Node.js
+Buka http://localhost:3000 di browser.
 
+## Deploy ke Vercel
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Aplikasi ini tidak membutuhkan API key atau environment variable wajib.
+
+- **Framework Preset:** Vite
+- **Build Command:** `npm run build`
+- **Output Directory:** `dist`
+- **Environment Variables:** Kosongkan (opsional: tambahkan variabel berawalan `VITE_` jika dibutuhkan di kemudian hari)
