@@ -2,7 +2,7 @@ export type ColumnOverride = 'auto' | 'numeric' | 'text' | 'date';
 export type EffectiveColumnType = 'numeric' | 'text' | 'date';
 
 export type TargetNumberFormat = 'us_grouped' | 'plain_numeric';
-export type DecimalFormat = 'two_decimals' | 'whole_number';
+export type DecimalFormat = 'preserve' | 'two_decimals' | 'whole_number';
 export type CsvDelimiter = 'auto' | ',' | ';' | '\t';
 
 export type CellConversionStatus = 'converted' | 'unchanged' | 'warning' | 'empty';
@@ -14,6 +14,10 @@ export interface RawCell {
   displayText: string;
   /** Original SheetJS cell type ('s', 'n', 'b', 'd', 'e', 'z') */
   rawType: 'string' | 'number' | 'boolean' | 'date' | 'empty';
+  /** Original Excel number format string (`cell.z`) if present in source workbook */
+  originalNumFmt?: string;
+  /** Original Excel formula string (`cell.f`) if present in source workbook */
+  formula?: string;
 }
 
 export interface ParsedSheet {
@@ -43,11 +47,19 @@ export interface NormalizedCell {
   excelRef: string;
   originalDisplay: string;
   originalType: RawCell['rawType'];
+  /** Original raw cell value (retained for preserving native Excel date serials untouched) */
+  originalRawValue?: RawCell['rawValue'];
+  /** Original Excel number format string if present */
+  originalNumFmt?: string;
+  /** Original Excel formula string if present */
+  formula?: string;
   normalizedValue: number | string | null;
   formattedPreview: string;
   status: CellConversionStatus;
   reason?: string;
   isPercent?: boolean;
+  /** Exact decimal digit count from the original value (used by 'preserve' decimal mode) */
+  decimalPlaces?: number;
 }
 
 export interface ColumnAnalysis {
@@ -70,6 +82,8 @@ export interface ColumnAnalysis {
   recoveredDelta: number;
   alreadyNumericCount: number;
   isPercentColumn: boolean;
+  /** Highest decimal precision observed in this column (for exact SUM display) */
+  maxDecimalPlaces: number;
 }
 
 export interface SheetNormalizationResult {

@@ -19,9 +19,9 @@ import {
 
 const DEFAULT_SETTINGS: NormalizationSettings = {
   targetFormat: 'us_grouped',
-  decimalFormat: 'two_decimals',
-  includeTotalsRow: true,
-  includeConversionLog: true,
+  decimalFormat: 'preserve',
+  includeTotalsRow: false,
+  includeConversionLog: false,
   columnOverrides: {},
 };
 

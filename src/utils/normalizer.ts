@@ -314,6 +314,8 @@ export interface NumberParseResult {
   isPercent?: boolean;
   wasModified: boolean;
   reason?: string;
+  /** Exact decimal places present in the source value */
+  decimalPlaces?: number;
 }
 
 export interface ColumnLocaleHint {
@@ -342,7 +344,12 @@ export function parseLocaleNumber(
     if (!Number.isFinite(rawInput)) {
       return { ok: false, value: null, wasModified: false, reason: 'Non-finite numeric value' };
     }
-    return { ok: true, value: rawInput, wasModified: false };
+    return {
+      ok: true,
+      value: rawInput,
+      wasModified: false,
+      decimalPlaces: countNumberFractionDigits(rawInput),
+    };
   }
 
   if (typeof rawInput === 'boolean' || rawInput instanceof Date) {
@@ -378,6 +385,7 @@ export function parseLocaleNumber(
       ok: true,
       value: 0,
       wasModified: true,
+      decimalPlaces: 0,
       reason: 'Converted accounting dash zero',
     };
   }
@@ -423,6 +431,7 @@ export function parseLocaleNumber(
       ok: true,
       value: 0,
       wasModified: true,
+      decimalPlaces: 0,
       reason: 'Converted accounting dash zero',
     };
   }
@@ -611,13 +620,39 @@ export function parseLocaleNumber(
     finalValue = 0;
   }
 
+  const canonicalDotIdx = canonical.indexOf('.');
+  const decimalPlaces =
+    canonicalDotIdx >= 0 ? Math.min(canonical.length - canonicalDotIdx - 1, 10) : 0;
+
   return {
     ok: true,
     value: finalValue,
     isPercent,
     wasModified: true, // Always true when converting from string to true numeric cell
+    decimalPlaces,
     reason: notes.length > 0 ? notes.join('; ') : 'Converted numeric text to true number',
   };
+}
+
+function countNumberFractionDigits(val: number): number {
+  if (!Number.isFinite(val) || Number.isInteger(val)) return 0;
+  const s = val.toString();
+  if (s.includes('e') || s.includes('E')) {
+    const fixed = val.toFixed(10).replace(/0+$/, '');
+    const dot = fixed.indexOf('.');
+    return dot >= 0 ? fixed.length - dot - 1 : 0;
+  }
+  const dot = s.indexOf('.');
+  return dot >= 0 ? Math.min(s.length - dot - 1, 10) : 0;
+}
+
+function inferNumFmtDecimals(numFmt?: string): number | null {
+  if (!numFmt) return null;
+  // Take first positive section of Excel format code (before ';') and strip quoted literals
+  const section = numFmt.split(';')[0].replace(/"[^"]*"/g, '');
+  const match = section.match(/\.(0+|#+)/);
+  if (!match) return null;
+  return Math.min(match[1].length, 10);
 }
 
 function isValidThousandsGrouped(part: string, sep: '.' | ','): boolean {
@@ -847,8 +882,9 @@ export function detectColumnType(
     };
   }
 
-  // 2. Check Date heuristics
-  const headerLooksLikeDate = DATE_HEADER_PATTERNS.some((re) => re.test(header.trim()));
+  // 2. Check Date heuristics — preserve original date formatting by default so values stay actual
+  // (users can still explicitly opt in to ISO YYYY-MM-DD via Column Type Overrides)
+  const headerLooksLikeDate = DATE_HEADER_PATTERNS.some((re) => re.test(headerTrimmed));
   let dateValidCount = 0;
   for (const cell of nonEmpty) {
     if (cell.rawType === 'date') {
@@ -860,8 +896,8 @@ export function detectColumnType(
   }
   if (dateValidCount / nonEmpty.length >= 0.6 || (headerLooksLikeDate && dateValidCount > 0)) {
     return {
-      detectedType: 'date',
-      reason: 'Detected date values',
+      detectedType: 'text',
+      reason: 'Date column (preserved as original)',
       hint,
     };
   }
@@ -904,18 +940,31 @@ export function formatNormalizedNumber(
   value: number,
   targetFormat: TargetNumberFormat,
   decimalFormat: DecimalFormat,
-  isPercent = false
+  isPercent = false,
+  exactDecimals?: number
 ): string {
   if (isPercent) {
-    const pct = value * 100;
+    const pct = Number((value * 100).toPrecision(12));
+    const digits =
+      decimalFormat === 'preserve'
+        ? Math.min(Math.max(0, exactDecimals ?? countNumberFractionDigits(pct)), 6)
+        : decimalFormat === 'two_decimals'
+          ? 2
+          : 0;
     return `${pct.toLocaleString('en-US', {
-      minimumFractionDigits: decimalFormat === 'two_decimals' ? 2 : 0,
-      maximumFractionDigits: decimalFormat === 'two_decimals' ? 2 : 0,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
       useGrouping: false,
     })}%`;
   }
 
-  const digits = decimalFormat === 'two_decimals' ? 2 : 0;
+  const digits =
+    decimalFormat === 'preserve'
+      ? Math.min(Math.max(0, exactDecimals ?? countNumberFractionDigits(value)), 10)
+      : decimalFormat === 'two_decimals'
+        ? 2
+        : 0;
+
   if (targetFormat === 'plain_numeric') {
     return value.toFixed(digits);
   }
@@ -931,8 +980,21 @@ export function formatNormalizedNumber(
 export function getExcelNumFmt(
   targetFormat: TargetNumberFormat,
   decimalFormat: DecimalFormat,
-  isPercent = false
+  isPercent = false,
+  exactDecimals?: number
 ): string {
+  if (decimalFormat === 'preserve') {
+    const d = Math.min(Math.max(0, exactDecimals ?? 0), 10);
+    const frac = d > 0 ? `.${'0'.repeat(d)}` : '';
+    if (isPercent) {
+      return `0${frac}%`;
+    }
+    if (targetFormat === 'plain_numeric') {
+      return `0${frac}`;
+    }
+    return `#,##0${frac}`;
+  }
+
   if (isPercent) {
     return decimalFormat === 'two_decimals' ? '0.00%' : '0%';
   }
@@ -989,6 +1051,7 @@ export function normalizeSheet(
     recoveredDelta: 0,
     alreadyNumericCount: 0,
     percentCount: 0,
+    maxDecimalPlaces: 0,
   }));
 
   for (let rowIndex = 0; rowIndex < totalRows; rowIndex++) {
@@ -1023,9 +1086,14 @@ export function normalizeSheet(
       let formattedPreview = rawCell.displayText;
       let reason: string | undefined;
       let isPercent = false;
+      let decimalPlaces: number | undefined;
 
       if (col.effectiveType === 'numeric') {
         if (rawCell.rawType === 'number' && typeof rawCell.rawValue === 'number' && Number.isFinite(rawCell.rawValue)) {
+          const valDigits = countNumberFractionDigits(rawCell.rawValue);
+          const fmtDigits = inferNumFmtDecimals(rawCell.originalNumFmt);
+          decimalPlaces = fmtDigits !== null ? Math.max(valDigits, fmtDigits) : valDigits;
+          col.maxDecimalPlaces = Math.max(col.maxDecimalPlaces, decimalPlaces);
           col.rawExcelSum += rawCell.rawValue;
           col.normalizedSum += rawCell.rawValue;
           col.alreadyNumericCount++;
@@ -1037,7 +1105,8 @@ export function normalizeSheet(
             rawCell.rawValue,
             settings.targetFormat,
             settings.decimalFormat,
-            false
+            false,
+            decimalPlaces
           );
           reason = 'Already true Excel number';
         } else {
@@ -1047,6 +1116,8 @@ export function normalizeSheet(
           });
           if (parsed.ok && parsed.value !== null) {
             isPercent = Boolean(parsed.isPercent);
+            decimalPlaces = parsed.decimalPlaces ?? countNumberFractionDigits(parsed.value);
+            col.maxDecimalPlaces = Math.max(col.maxDecimalPlaces, decimalPlaces);
             if (isPercent) col.percentCount++;
             col.normalizedSum += parsed.value;
             col.convertedCount++;
@@ -1057,7 +1128,8 @@ export function normalizeSheet(
               parsed.value,
               settings.targetFormat,
               settings.decimalFormat,
-              isPercent
+              isPercent,
+              decimalPlaces
             );
             reason = parsed.reason;
           } else {
@@ -1113,11 +1185,15 @@ export function normalizeSheet(
         excelRef,
         originalDisplay: rawCell.displayText,
         originalType: rawCell.rawType,
+        originalRawValue: rawCell.rawValue,
+        originalNumFmt: rawCell.originalNumFmt,
+        formula: rawCell.formula,
         normalizedValue,
         formattedPreview,
         status,
         reason,
         isPercent,
+        decimalPlaces,
       };
 
       normRow.push(cellResult);
@@ -1147,6 +1223,11 @@ export function normalizeSheet(
       recoveredDelta: roundFloat(normalizedSum - rawExcelSum),
       alreadyNumericCount: c.alreadyNumericCount,
       isPercentColumn: c.nonEmptyCount > 0 && c.percentCount / c.nonEmptyCount >= 0.5,
+      maxDecimalPlaces: Math.max(
+        c.maxDecimalPlaces,
+        countNumberFractionDigits(normalizedSum),
+        countNumberFractionDigits(rawExcelSum)
+      ),
     };
   });
 
@@ -1195,7 +1276,8 @@ export function generateTsv(
           cell.normalizedValue,
           settings.targetFormat,
           settings.decimalFormat,
-          Boolean(cell.isPercent)
+          Boolean(cell.isPercent),
+          cell.decimalPlaces
         );
       }
       return sanitizeTsvCell(String(cell.normalizedValue));

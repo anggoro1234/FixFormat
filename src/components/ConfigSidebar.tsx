@@ -87,14 +87,18 @@ export function ConfigSidebar({
 
         {/* Decimal Format Toggle */}
         <div className="mt-4">
-          <span className="block text-xs font-medium text-slate-300">Excel Format Code</span>
+          <span className="block text-xs font-medium text-slate-300">Decimal Precision</span>
           <div
             role="group"
             aria-label="Excel decimal format code"
-            className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-[#0B1120] p-1 border border-slate-800"
+            className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg bg-[#0B1120] p-1 border border-slate-800"
           >
             {(
               [
+                {
+                  id: 'preserve',
+                  label: 'Actual',
+                },
                 {
                   id: 'two_decimals',
                   label: settings.targetFormat === 'us_grouped' ? '#,##0.00' : '0.00',
@@ -112,7 +116,7 @@ export function ConfigSidebar({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onUpdateSettings({ decimalFormat: opt.id })}
-                  className={`rounded-md px-2.5 py-2 font-mono text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                  className={`rounded-md px-2 py-2 font-mono text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
                     active
                       ? 'bg-slate-800 text-emerald-300'
                       : 'text-slate-400 hover:text-slate-200'
@@ -123,6 +127,9 @@ export function ConfigSidebar({
               );
             })}
           </div>
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            Actual mempertahankan desimal asli setiap nominal tanpa pembulatan.
+          </p>
         </div>
 
         {/* CSV Delimiter selector when CSV uploaded */}

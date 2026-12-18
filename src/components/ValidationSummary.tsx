@@ -266,19 +266,22 @@ export function ValidationSummary({
                     col.rawExcelSum,
                     settings.targetFormat,
                     settings.decimalFormat,
-                    col.isPercentColumn
+                    col.isPercentColumn,
+                    col.maxDecimalPlaces
                   );
                   const fmtNorm = formatNormalizedNumber(
                     col.normalizedSum,
                     settings.targetFormat,
                     settings.decimalFormat,
-                    col.isPercentColumn
+                    col.isPercentColumn,
+                    col.maxDecimalPlaces
                   );
                   const fmtDelta = formatNormalizedNumber(
                     Math.abs(col.recoveredDelta),
                     settings.targetFormat,
                     settings.decimalFormat,
-                    col.isPercentColumn
+                    col.isPercentColumn,
+                    col.maxDecimalPlaces
                   );
                   const deltaPrefix =
                     col.recoveredDelta > 0 ? '+' : col.recoveredDelta < 0 ? '-' : '';

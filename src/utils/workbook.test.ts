@@ -153,44 +153,121 @@ test('POS HTML-as-.xls export with omitted <tr> tags parses all rows and exports
   assert.equal(sheet.rows[0][3].displayText, '71,800.00');
   assert.equal(sheet.rows[0][6].displayText, 'Show Detail');
 
-  const settings: NormalizationSettings = {
+  // Default actual-preservation settings: no extra TOTAL row, no extra log sheet, exact decimals & original dates intact
+  const defaultSettings: NormalizationSettings = {
     targetFormat: 'us_grouped',
-    decimalFormat: 'two_decimals',
-    includeTotalsRow: true,
-    includeConversionLog: true,
+    decimalFormat: 'preserve',
+    includeTotalsRow: false,
+    includeConversionLog: false,
     columnOverrides: {},
   };
 
-  const result = normalizeSheet(sheet, settings);
-  assert.equal(result.warningCells, 0);
-  assert.equal(result.columns[0].effectiveType, 'text');
-  assert.equal(result.columns[1].effectiveType, 'text');
-  assert.equal(result.columns[2].effectiveType, 'date');
-  assert.equal(result.columns[3].effectiveType, 'numeric');
-  assert.equal(result.columns[3].normalizedSum, 438275.42);
-  assert.equal(result.rows[0][2].normalizedValue, '2026-12-17 20:59:06');
+  const defaultResult = normalizeSheet(sheet, defaultSettings);
+  assert.equal(defaultResult.warningCells, 0);
+  assert.equal(defaultResult.columns[0].effectiveType, 'text');
+  assert.equal(defaultResult.columns[1].effectiveType, 'text');
+  // Dates stay actual by default (never rewritten unless user explicitly picks Date override)
+  assert.equal(defaultResult.columns[2].effectiveType, 'text');
+  assert.equal(defaultResult.rows[0][2].normalizedValue, '17-12-2026 20:59:06');
+  assert.equal(defaultResult.columns[3].effectiveType, 'numeric');
+  assert.equal(defaultResult.columns[3].normalizedSum, 438275.42);
 
-  const outWb = buildFormulaSafeWorkbook(wbState, result, settings);
+  const actualOutWb = buildFormulaSafeWorkbook(wbState, defaultResult, defaultSettings);
+  assert.deepEqual(actualOutWb.SheetNames, [wbState.sheetNames[0]]);
+  const actualBuf = XLSX.write(actualOutWb, { type: 'buffer', bookType: 'xlsx' });
+  const actualReread = XLSX.read(actualBuf, { type: 'buffer', cellNF: true });
+  const actualWs = actualReread.Sheets[wbState.sheetNames[0]];
+
+  // Ensure rows are NOT flattened into Row 1, dates are untouched, and NO extra rows were added
+  assert.equal(actualWs['A1'].v, 'No Strukr');
+  assert.equal(actualWs['G1'].v, 'Action');
+  assert.equal(actualWs['H1'], undefined);
+  assert.equal(actualWs['C2'].v, '17-12-2026 20:59:06');
+  assert.equal(actualWs['A6'], undefined);
+
+  // Ensure Total Struk cells are true Excel numbers with exact actual values ready for =SUM()
+  assert.equal(actualWs['A2'].v, 'A101-1101-025262');
+  assert.equal(actualWs['D2'].t, 'n');
+  assert.equal(actualWs['D2'].v, 71800);
+  assert.equal(actualWs['D2'].z, '#,##0.00');
+  assert.equal(actualWs['D4'].t, 'n');
+  assert.equal(actualWs['D4'].v, 106900.01);
+  assert.equal(actualWs['D5'].t, 'n');
+  assert.equal(actualWs['D5'].v, 239275.41);
+
+  // Optional TOTAL row + explicit Date override still work when user opts in
+  const optInSettings: NormalizationSettings = {
+    targetFormat: 'us_grouped',
+    decimalFormat: 'preserve',
+    includeTotalsRow: true,
+    includeConversionLog: true,
+    columnOverrides: { 2: 'date' },
+  };
+  const optInResult = normalizeSheet(sheet, optInSettings);
+  assert.equal(optInResult.rows[0][2].normalizedValue, '2026-12-17 20:59:06');
+  const outWb = buildFormulaSafeWorkbook(wbState, optInResult, optInSettings);
   const buf = XLSX.write(outWb, { type: 'buffer', bookType: 'xlsx' });
   const reread = XLSX.read(buf, { type: 'buffer', cellNF: true });
   const ws = reread.Sheets[wbState.sheetNames[0]];
-
-  // Ensure rows are NOT flattened into Row 1
-  assert.equal(ws['A1'].v, 'No Strukr');
-  assert.equal(ws['G1'].v, 'Action');
-  assert.equal(ws['H1'], undefined);
-
-  // Ensure Total Struk cells are true Excel numbers ready for =SUM()
-  assert.equal(ws['A2'].v, 'A101-1101-025262');
-  assert.equal(ws['D2'].t, 'n');
-  assert.equal(ws['D2'].v, 71800);
-  assert.equal(ws['D4'].t, 'n');
-  assert.equal(ws['D4'].v, 106900.01);
-  assert.equal(ws['D5'].t, 'n');
-  assert.equal(ws['D5'].v, 239275.41);
   assert.equal(ws['A6'].v, 'TOTAL');
   assert.equal(ws['D6'].f, 'SUM(D2:D5)');
   assert.equal(ws['D6'].v, 438275.42);
+});
+
+test('Preserve decimal precision mode keeps integers, 2-decimal, and 3-decimal nominals exact without rounding, and preserves formulas', () => {
+  const wb = XLSX.utils.book_new();
+  const ws: XLSX.WorkSheet = {
+    A1: { t: 's', v: 'Tanggal', w: 'Tanggal' },
+    B1: { t: 's', v: 'Qty', w: 'Qty' },
+    C1: { t: 's', v: 'Nominal', w: 'Nominal' },
+    D1: { t: 's', v: 'Berat', w: 'Berat' },
+    E1: { t: 's', v: 'Subtotal', w: 'Subtotal' },
+    A2: { t: 'n', v: 46373, z: 'dd-mm-yyyy', w: '17-12-2026' },
+    B2: { t: 's', v: '12', w: '12' },
+    C2: { t: 's', v: 'Rp 71.800,00', w: 'Rp 71.800,00' },
+    D2: { t: 's', v: '0,125', w: '0,125' },
+    E2: { t: 'n', v: 861600, f: 'B2*C2', z: '#,##0', w: '861,600' },
+    '!ref': 'A1:E2',
+  };
+  XLSX.utils.book_append_sheet(wb, ws, 'Data');
+
+  const inputBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const parsedWb = parseSpreadsheetBuffer(inputBuf, 'exact_test.xlsx', inputBuf.byteLength);
+  const settings: NormalizationSettings = {
+    targetFormat: 'us_grouped',
+    decimalFormat: 'preserve',
+    includeTotalsRow: false,
+    includeConversionLog: false,
+    columnOverrides: {},
+  };
+
+  const result = normalizeSheet(parsedWb.sheets['Data'], settings);
+  assert.equal(result.warningCells, 0);
+
+  const outWb = buildFormulaSafeWorkbook(parsedWb, result, settings);
+  const outBuf = XLSX.write(outWb, { type: 'buffer', bookType: 'xlsx' });
+  const reread = XLSX.read(outBuf, { type: 'buffer', cellNF: true });
+  const outWs = reread.Sheets['Data'];
+
+  // Native Excel date preserved untouched
+  assert.equal(outWs['A2'].t, 'n');
+  assert.equal(outWs['A2'].v, 46373);
+  // Integer Qty has no forced .00
+  assert.equal(outWs['B2'].t, 'n');
+  assert.equal(outWs['B2'].v, 12);
+  assert.equal(outWs['B2'].z, '#,##0');
+  // 2-decimal nominal keeps exact value & 2 decimals
+  assert.equal(outWs['C2'].t, 'n');
+  assert.equal(outWs['C2'].v, 71800);
+  assert.equal(outWs['C2'].z, '#,##0.00');
+  // 3-decimal weight never rounded to 2 decimals
+  assert.equal(outWs['D2'].t, 'n');
+  assert.equal(outWs['D2'].v, 0.125);
+  assert.equal(outWs['D2'].z, '#,##0.000');
+  // Existing Excel formula preserved intact
+  assert.equal(outWs['E2'].t, 'n');
+  assert.equal(outWs['E2'].f, 'B2*C2');
+  assert.equal(outWs['E2'].v, 861600);
 });
 
 test('HTML table parser handles edge cases: missing <tr> in <thead>, unclosed <td>, colspan, truncated <table>, and binary rejection', () => {

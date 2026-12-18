@@ -251,18 +251,33 @@ export function extractParsedSheetFromWorksheet(ws: XLSX.WorkSheet, name: string
         continue;
       }
 
+      const cellFormula = typeof cell.f === 'string' && cell.f.trim() !== '' ? cell.f : undefined;
+      const cellNumFmt = typeof cell.z === 'string' && cell.z.trim() !== '' ? cell.z : undefined;
+
       if (cell.t === 'n') {
         const numVal = Number(cell.v);
         const display = cell.w ?? String(numVal);
         // Check if Excel cell has a date number format
-        const numFmt = typeof cell.z === 'string' ? cell.z : '';
+        const numFmt = cellNumFmt ?? '';
         const isDateFmt = /[dmy]/i.test(numFmt) && !/[#0]/.test(numFmt.replace(/[dmy]/gi, ''));
         if (isDateFmt) {
           hasAnyValue = true;
-          rowCells.push({ rawValue: numVal, displayText: display, rawType: 'date' });
+          rowCells.push({
+            rawValue: numVal,
+            displayText: display,
+            rawType: 'date',
+            originalNumFmt: cellNumFmt,
+            formula: cellFormula,
+          });
         } else {
           hasAnyValue = true;
-          rowCells.push({ rawValue: numVal, displayText: display, rawType: 'number' });
+          rowCells.push({
+            rawValue: numVal,
+            displayText: display,
+            rawType: 'number',
+            originalNumFmt: cellNumFmt,
+            formula: cellFormula,
+          });
         }
       } else if (cell.t === 'd' && cell.v instanceof Date) {
         hasAnyValue = true;
@@ -270,6 +285,8 @@ export function extractParsedSheetFromWorksheet(ws: XLSX.WorkSheet, name: string
           rawValue: cell.v,
           displayText: cell.w ?? cell.v.toISOString().slice(0, 10),
           rawType: 'date',
+          originalNumFmt: cellNumFmt,
+          formula: cellFormula,
         });
       } else if (cell.t === 'b') {
         hasAnyValue = true;
@@ -277,6 +294,7 @@ export function extractParsedSheetFromWorksheet(ws: XLSX.WorkSheet, name: string
           rawValue: Boolean(cell.v),
           displayText: String(cell.v),
           rawType: 'boolean',
+          formula: cellFormula,
         });
       } else {
         const strVal = String(cell.v);
@@ -285,6 +303,8 @@ export function extractParsedSheetFromWorksheet(ws: XLSX.WorkSheet, name: string
           rawValue: strVal,
           displayText: strVal,
           rawType: strVal.trim() === '' ? 'empty' : 'string',
+          originalNumFmt: cellNumFmt,
+          formula: cellFormula,
         });
       }
     }
@@ -479,29 +499,58 @@ function buildNormalizedWorksheet(
         const numFmt = getExcelNumFmt(
           settings.targetFormat,
           settings.decimalFormat,
-          Boolean(cell.isPercent)
+          Boolean(cell.isPercent),
+          cell.decimalPlaces
         );
-        ws[addr] = {
+        const outCell: XLSX.CellObject = {
           t: 'n',
           v: cell.normalizedValue,
           z: numFmt,
         };
+        if (cell.formula) {
+          outCell.f = cell.formula;
+        }
+        ws[addr] = outCell;
         colWidths[cIdx] = Math.max(colWidths[cIdx], cell.formattedPreview.length + 4);
+      } else if (
+        col.effectiveType === 'text' &&
+        cell.originalType === 'date' &&
+        typeof cell.originalRawValue === 'number'
+      ) {
+        // Preserve native Excel serial date cells completely untouched
+        const outCell: XLSX.CellObject = {
+          t: 'n',
+          v: cell.originalRawValue,
+          z: cell.originalNumFmt || 'dd-mm-yyyy',
+        };
+        if (cell.formula) {
+          outCell.f = cell.formula;
+        }
+        ws[addr] = outCell;
+        colWidths[cIdx] = Math.max(colWidths[cIdx], cell.originalDisplay.length + 3);
       } else if (col.effectiveType === 'text') {
         const strVal = String(cell.normalizedValue);
-        ws[addr] = {
+        const outCell: XLSX.CellObject = {
           t: 's',
           v: strVal,
           z: '@',
         };
+        if (cell.formula) {
+          outCell.f = cell.formula;
+        }
+        ws[addr] = outCell;
         colWidths[cIdx] = Math.max(colWidths[cIdx], strVal.length + 3);
       } else {
-        // Date (ISO string) or warning fallback text
+        // Explicit Date (ISO string) override or warning fallback text
         const strVal = String(cell.normalizedValue);
-        ws[addr] = {
+        const outCell: XLSX.CellObject = {
           t: 's',
           v: strVal,
         };
+        if (cell.formula) {
+          outCell.f = cell.formula;
+        }
+        ws[addr] = outCell;
         colWidths[cIdx] = Math.max(colWidths[cIdx], strVal.length + 3);
       }
     });
@@ -519,7 +568,12 @@ function buildNormalizedWorksheet(
       if (cIdx === 0) {
         ws[addr] = { t: 's', v: 'TOTAL' };
       } else if (col.effectiveType === 'numeric' && !col.isPercentColumn) {
-        const numFmt = getExcelNumFmt(settings.targetFormat, settings.decimalFormat, false);
+        const numFmt = getExcelNumFmt(
+          settings.targetFormat,
+          settings.decimalFormat,
+          false,
+          col.maxDecimalPlaces
+        );
         ws[addr] = {
           t: 'n',
           f: `SUM(${col.excelCol}2:${col.excelCol}${lastDataExcelRow})`,
