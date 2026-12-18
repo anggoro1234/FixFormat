@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { decodeHtmlSpreadsheet, parseHtmlTables } from './htmlTable';
 import { getExcelNumFmt, indexToExcelCol, parseCsvToSheet } from './normalizer';
 import type {
   CsvDelimiter,
@@ -9,32 +10,135 @@ import type {
   WorkbookState,
 } from './types';
 
-/** Read an uploaded File (.xlsx, .xls, .csv) completely client-side into WorkbookState */
-export async function readSpreadsheetFile(
-  file: File,
-  csvDelimiter: CsvDelimiter = 'auto'
-): Promise<WorkbookState> {
-  const lower = file.name.toLowerCase();
+/** Sanitize a worksheet name to satisfy Excel's 31-char and forbidden-char rules */
+export function sanitizeSheetName(name: string, fallback = 'Sheet1'): string {
+  const cleaned = name
+    .replace(/[:\\/?*[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 31)
+    .trim();
+  return cleaned || fallback;
+}
 
-  if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
-    const text = await file.text();
-    const baseName = file.name.replace(/\.[^.]+$/, '') || 'Sheet1';
-    const safeSheetName = baseName.slice(0, 31);
-    const { sheet, detectedDelimiter } = parseCsvToSheet(text, safeSheetName, csvDelimiter);
-
+/** Build a ParsedSheet and corresponding SheetJS WorkSheet from a 2D string matrix */
+export function matrixToParsedSheetAndWorkSheet(
+  matrix: string[][],
+  sheetName: string
+): { parsedSheet: ParsedSheet; workSheet: XLSX.WorkSheet } {
+  if (matrix.length === 0) {
     return {
-      fileName: file.name,
-      fileSize: file.size,
-      fileType: 'csv',
-      isSample: false,
-      rawCsvText: text,
-      detectedDelimiter,
-      sheetNames: [safeSheetName],
-      sheets: { [safeSheetName]: sheet },
+      parsedSheet: { name: sheetName, headers: [], rows: [] },
+      workSheet: {},
     };
   }
 
-  const buffer = await file.arrayBuffer();
+  const maxCols = Math.max(...matrix.map((r) => r.length));
+  const rawHeaderRow = matrix[0] ?? [];
+  const headers = Array.from({ length: maxCols }, (_, idx) => {
+    const val = (rawHeaderRow[idx] ?? '').trim();
+    return val || `Column ${indexToExcelCol(idx)}`;
+  });
+
+  const rows: RawCell[][] = [];
+  for (let r = 1; r < matrix.length; r++) {
+    const srcRow = matrix[r] ?? [];
+    let hasAnyValue = false;
+    const rowCells: RawCell[] = Array.from({ length: maxCols }, (_, c) => {
+      const val = (srcRow[c] ?? '').trim();
+      if (val === '') {
+        return { rawValue: null, displayText: '', rawType: 'empty' };
+      }
+      hasAnyValue = true;
+      return { rawValue: val, displayText: val, rawType: 'string' };
+    });
+    if (hasAnyValue) {
+      rows.push(rowCells);
+    }
+  }
+
+  // Also construct an in-memory SheetJS worksheet so non-target sheets can be exported intact
+  const ws: XLSX.WorkSheet = {};
+  const allRows = [headers, ...rows.map((r) => r.map((cell) => cell.displayText))];
+  allRows.forEach((row, r) => {
+    row.forEach((val, c) => {
+      if (val === '') return;
+      const addr = XLSX.utils.encode_cell({ r, c });
+      ws[addr] = { t: 's', v: val, w: val };
+    });
+  });
+  ws['!ref'] = XLSX.utils.encode_range({
+    s: { r: 0, c: 0 },
+    e: { r: Math.max(0, allRows.length - 1), c: Math.max(0, maxCols - 1) },
+  });
+
+  return {
+    parsedSheet: { name: sheetName, headers, rows },
+    workSheet: ws,
+  };
+}
+
+/** Read an ArrayBuffer of a spreadsheet (.xlsx, .xls, HTML-as-.xls) into WorkbookState */
+export function parseSpreadsheetBuffer(
+  buffer: ArrayBuffer,
+  fileName: string,
+  fileSize: number
+): WorkbookState {
+  const lower = fileName.toLowerCase();
+  const baseName = sanitizeSheetName(fileName.replace(/\.[^.]+$/, '') || 'Sheet1');
+
+  // Detect HTML-formatted Excel exports (common in web POS/ERP .xls downloads) BEFORE SheetJS
+  // because SheetJS's regex HTML parser collapses rows when <tr> tags are omitted or irregular.
+  const htmlText = decodeHtmlSpreadsheet(buffer);
+  if (htmlText !== null) {
+    const parsedTables = parseHtmlTables(htmlText, baseName);
+    if (parsedTables.length > 0) {
+      // If multiple tables exist and the first is just a tiny header banner, prioritize the main data table
+      if (parsedTables.length > 1 && parsedTables[0].matrix.length <= 2) {
+        let bestIdx = 0;
+        let bestArea = parsedTables[0].matrix.length * (parsedTables[0].matrix[0]?.length ?? 0);
+        for (let i = 1; i < parsedTables.length; i++) {
+          const area = parsedTables[i].matrix.length * (parsedTables[i].matrix[0]?.length ?? 0);
+          if (parsedTables[i].matrix.length > 2 && area > bestArea) {
+            bestArea = area;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx !== 0) {
+          const [primary] = parsedTables.splice(bestIdx, 1);
+          parsedTables.unshift(primary);
+        }
+      }
+
+      const wb = XLSX.utils.book_new();
+      const sheetNames: string[] = [];
+      const sheets: Record<string, ParsedSheet> = {};
+
+      parsedTables.forEach((tbl, idx) => {
+        const rawSheetName = idx === 0 ? baseName : `Table_${idx + 1}`;
+        let uniqueName = sanitizeSheetName(rawSheetName, `Sheet${idx + 1}`);
+        let suffix = 2;
+        while (sheetNames.includes(uniqueName)) {
+          uniqueName = sanitizeSheetName(`${rawSheetName.slice(0, 27)}_${suffix++}`);
+        }
+        const { parsedSheet, workSheet } = matrixToParsedSheetAndWorkSheet(tbl.matrix, uniqueName);
+        sheetNames.push(uniqueName);
+        sheets[uniqueName] = parsedSheet;
+        XLSX.utils.book_append_sheet(wb, workSheet, uniqueName);
+      });
+
+      return {
+        fileName,
+        fileSize,
+        fileType: lower.endsWith('.xlsx') ? 'xlsx' : 'xls',
+        isSample: false,
+        originalWorkbook: wb,
+        sheetNames,
+        sheets,
+      };
+    }
+  }
+
   const workbook = XLSX.read(buffer, {
     type: 'array',
     raw: true,
@@ -50,14 +154,42 @@ export async function readSpreadsheetFile(
   }
 
   return {
-    fileName: file.name,
-    fileSize: file.size,
+    fileName,
+    fileSize,
     fileType: lower.endsWith('.xls') ? 'xls' : 'xlsx',
     isSample: false,
     originalWorkbook: workbook,
     sheetNames: [...workbook.SheetNames],
     sheets,
   };
+}
+
+/** Read an uploaded File (.xlsx, .xls, .csv, .html) completely client-side into WorkbookState */
+export async function readSpreadsheetFile(
+  file: File,
+  csvDelimiter: CsvDelimiter = 'auto'
+): Promise<WorkbookState> {
+  const lower = file.name.toLowerCase();
+
+  if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
+    const text = await file.text();
+    const safeSheetName = sanitizeSheetName(file.name.replace(/\.[^.]+$/, '') || 'Sheet1');
+    const { sheet, detectedDelimiter } = parseCsvToSheet(text, safeSheetName, csvDelimiter);
+
+    return {
+      fileName: file.name,
+      fileSize: file.size,
+      fileType: 'csv',
+      isSample: false,
+      rawCsvText: text,
+      detectedDelimiter,
+      sheetNames: [safeSheetName],
+      sheets: { [safeSheetName]: sheet },
+    };
+  }
+
+  const buffer = await file.arrayBuffer();
+  return parseSpreadsheetBuffer(buffer, file.name, file.size);
 }
 
 /** Extract a ParsedSheet from a SheetJS worksheet while retaining exact cell types (true number vs text string) */
@@ -75,16 +207,39 @@ export function extractParsedSheetFromWorksheet(ws: XLSX.WorkSheet, name: string
     return { name, headers: [], rows: [] };
   }
 
-  const headers: string[] = [];
+  // Locate the first non-empty row as the header row (avoids blank top rows breaking headers)
+  let headerRow = range.s.r;
+  let foundHeaderRow = false;
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = ws[addr];
+      if (cell && cell.v !== undefined && cell.v !== null && cell.t !== 'z') {
+        const text = String(cell.w ?? cell.v ?? '').trim();
+        if (text !== '') {
+          headerRow = r;
+          foundHeaderRow = true;
+          break;
+        }
+      }
+    }
+    if (foundHeaderRow) break;
+  }
+
+  if (!foundHeaderRow) {
+    return { name, headers: [], rows: [] };
+  }
+
+  const rawHeaders: string[] = [];
   for (let c = range.s.c; c <= range.e.c; c++) {
-    const addr = XLSX.utils.encode_cell({ r: range.s.r, c });
+    const addr = XLSX.utils.encode_cell({ r: headerRow, c });
     const cell = ws[addr];
     const headerText = cell ? String(cell.w ?? cell.v ?? '').trim() : '';
-    headers.push(headerText || `Column ${indexToExcelCol(c - range.s.c)}`);
+    rawHeaders.push(headerText);
   }
 
   const rows: RawCell[][] = [];
-  for (let r = range.s.r + 1; r <= range.e.r; r++) {
+  for (let r = headerRow + 1; r <= range.e.r; r++) {
     const rowCells: RawCell[] = [];
     let hasAnyValue = false;
 
@@ -139,7 +294,25 @@ export function extractParsedSheetFromWorksheet(ws: XLSX.WorkSheet, name: string
     }
   }
 
-  return { name, headers, rows };
+  // Trim completely empty trailing columns (where both header and all rows are empty)
+  let effectiveColCount = rawHeaders.length;
+  while (
+    effectiveColCount > 0 &&
+    rawHeaders[effectiveColCount - 1] === '' &&
+    rows.every((row) => row[effectiveColCount - 1]?.rawType === 'empty')
+  ) {
+    effectiveColCount--;
+  }
+
+  const headers = rawHeaders
+    .slice(0, effectiveColCount)
+    .map((h, idx) => h || `Column ${indexToExcelCol(idx)}`);
+  const trimmedRows =
+    effectiveColCount < rawHeaders.length
+      ? rows.map((row) => row.slice(0, effectiveColCount))
+      : rows;
+
+  return { name, headers, rows: trimmedRows };
 }
 
 /**

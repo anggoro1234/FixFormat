@@ -145,3 +145,42 @@ test('detectColumnType does not misclassify "Nominal" as a text ID column', () =
   ]);
   assert.equal(detectedType, 'numeric');
 });
+
+test('parseLocaleNumber handles leading Excel apostrophes, currency US thousands, and numeric dash zero', () => {
+  assert.equal(parseLocaleNumber("'71,800.00").value, 71800);
+  assert.equal(parseLocaleNumber("'1.250.000,50").value, 1250000.5);
+  assert.equal(parseLocaleNumber('Rp 71,800').value, 71800);
+  assert.equal(parseLocaleNumber('IDR 50,000').value, 50000);
+  assert.equal(parseLocaleNumber('-', { allowDashZero: true }).value, 0);
+  assert.equal(parseLocaleNumber('-').ok, false);
+});
+
+test('parseLocaleDate preserves timestamps in Indonesian and ISO date-time strings', () => {
+  assert.equal(parseLocaleDate('17-12-2026 20:59:06').isoDate, '2026-12-17 20:59:06');
+  assert.equal(parseLocaleDate('17/12/2026 08:30').isoDate, '2026-12-17 08:30');
+  assert.equal(parseLocaleDate('2026-12-17 20:59:06').isoDate, '2026-12-17 20:59:06');
+  assert.equal(parseLocaleDate('17 Des 2026 20:59:06').isoDate, '2026-12-17 20:59:06');
+});
+
+test('detectColumnType handles US comma-thousands amounts without decimals and monetary+ID headers', () => {
+  const usAmounts = detectColumnType('Total Struk', [
+    { rawValue: '71,800', displayText: '71,800', rawType: 'string' },
+    { rawValue: '20,300', displayText: '20,300', rawType: 'string' },
+    { rawValue: '9,000', displayText: '9,000', rawType: 'string' },
+  ]);
+  assert.equal(usAmounts.detectedType, 'numeric');
+  assert.equal(usAmounts.hint.prefersUs, true);
+  assert.equal(parseLocaleNumber('71,800', usAmounts.hint).value, 71800);
+
+  const totalInvoice = detectColumnType('Total Invoice', [
+    { rawValue: '71,800.00', displayText: '71,800.00', rawType: 'string' },
+    { rawValue: '20,300.00', displayText: '20,300.00', rawType: 'string' },
+  ]);
+  assert.equal(totalInvoice.detectedType, 'numeric');
+
+  const noStruk = detectColumnType('No Struk', [
+    { rawValue: '1001', displayText: '1001', rawType: 'string' },
+    { rawValue: '1002', displayText: '1002', rawType: 'string' },
+  ]);
+  assert.equal(noStruk.detectedType, 'text');
+});

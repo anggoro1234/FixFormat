@@ -206,6 +206,35 @@ const ID_HEADER_PATTERNS = [
   /\bkuitansi\b/i,
 ];
 
+const MONETARY_OR_NUMERIC_HEADER_PATTERNS = [
+  /\btotal\b/i,
+  /\bsubtotal\b/i,
+  /\bnominal\b/i,
+  /\bnilai\b/i,
+  /\bjumlah\b/i,
+  /\bharga\b/i,
+  /\bamount\b/i,
+  /\bprice\b/i,
+  /\bbayar\b/i,
+  /\btagihan\b/i,
+  /\bdiskon\b/i,
+  /\bdiscount\b/i,
+  /\bpajak\b/i,
+  /\bppn\b/i,
+  /\btax\b/i,
+  /\bqty\b/i,
+  /\bsaldo\b/i,
+  /\bomzet\b/i,
+  /\bbiaya\b/i,
+  /\bcost\b/i,
+  /\bmargin\b/i,
+  /\bprofit\b/i,
+  /\bnet\b/i,
+  /\bgross\b/i,
+  /\btunai\b/i,
+  /\bkembalian\b/i,
+];
+
 const DATE_HEADER_PATTERNS = [
   /\btanggal\b/i,
   /\btgl\b/i,
@@ -292,6 +321,8 @@ export interface ColumnLocaleHint {
   prefersIndonesian?: boolean;
   /** True if the column predominantly uses US comma-thousands / dot-decimal */
   prefersUs?: boolean;
+  /** When true (only for columns already classified as numeric), standalone "-" converts to 0 */
+  allowDashZero?: boolean;
 }
 
 /**
@@ -329,10 +360,26 @@ export function parseLocaleNumber(
   let isPercent = false;
   const notes: string[] = [];
 
-  // Normalize Unicode minus sign (U+2212) and en-dash (U+2013) to ASCII hyphen
-  if (/[\u2212\u2013]/.test(s)) {
-    s = s.replace(/[\u2212\u2013]/g, '-');
+  // Strip leading Excel text-escape apostrophe (e.g. '71,800.00 or '1.250.000)
+  if (s.startsWith("'") && s.length > 1) {
+    s = s.slice(1).trim();
+    notes.push('Stripped leading Excel text apostrophe');
+  }
+
+  // Normalize Unicode minus sign (U+2212), en-dash (U+2013), and em-dash (U+2014) to ASCII hyphen
+  if (/[\u2212\u2013\u2014]/.test(s)) {
+    s = s.replace(/[\u2212\u2013\u2014]/g, '-');
     notes.push('Normalized Unicode minus');
+  }
+
+  // Standalone accounting dash zero (only when column is already classified as numeric)
+  if (s === '-' && hint.allowDashZero) {
+    return {
+      ok: true,
+      value: 0,
+      wasModified: true,
+      reason: 'Converted accounting dash zero',
+    };
   }
 
   // Check accounting parentheses wrapping the whole string, e.g. (1.250.000,50) or (Rp 1.250.000)
@@ -493,8 +540,9 @@ export function parseLocaleNumber(
         intPart.length >= 1 &&
         intPart.length <= 3 &&
         intPart !== '0' &&
-        hint.prefersUs &&
-        !hint.prefersIndonesian;
+        (Boolean(currencyPrefixMatch) ||
+          Boolean(currencySuffixMatch) ||
+          (Boolean(hint.prefersUs) && !hint.prefersIndonesian));
 
       if (looksLikeUsThousands) {
         canonical = `${intPart}${fracPart}`;
@@ -596,11 +644,25 @@ export function parseLocaleDate(
   if (typeof rawInput === 'number') {
     // Excel serial date (between 1950 and 2100 roughly 18264..73050)
     if (rawInput >= 18264 && rawInput <= 73050) {
-      const utcDays = Math.floor(rawInput - 25569);
+      const wholeDays = Math.floor(rawInput);
+      const fracDay = rawInput - wholeDays;
+      const utcDays = wholeDays - 25569;
       const date = new Date(utcDays * 86400 * 1000);
       const y = date.getUTCFullYear();
       const m = String(date.getUTCMonth() + 1).padStart(2, '0');
       const d = String(date.getUTCDate()).padStart(2, '0');
+      if (fracDay > 0.00001) {
+        const totalSecs = Math.round(fracDay * 86400);
+        const hh = String(Math.floor(totalSecs / 3600) % 24).padStart(2, '0');
+        const mm = String(Math.floor((totalSecs % 3600) / 60)).padStart(2, '0');
+        const ss = String(totalSecs % 60).padStart(2, '0');
+        return {
+          ok: true,
+          isoDate: `${y}-${m}-${d} ${hh}:${mm}:${ss}`,
+          wasModified: true,
+          reason: 'Converted Excel serial date-time',
+        };
+      }
       return { ok: true, isoDate: `${y}-${m}-${d}`, wasModified: true, reason: 'Converted Excel serial date' };
     }
     return { ok: false, isoDate: null, wasModified: false, reason: 'Number outside valid date range' };
@@ -613,14 +675,31 @@ export function parseLocaleDate(
   const s = rawInput.replace(/[\u00A0\u200B]/g, ' ').trim();
   if (!s) return { ok: true, isoDate: null, wasModified: false };
 
+  // Split optional trailing time component (e.g. "17-12-2026 20:59:06" or "2026-12-17T20:59:06")
+  let datePart = s;
+  let timeSuffix = '';
+  const timeMatch = s.match(/^(.*?)(?:[T\s]+)(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (timeMatch) {
+    const hh = Number(timeMatch[2]);
+    const mm = Number(timeMatch[3]);
+    const ss = timeMatch[4] !== undefined ? Number(timeMatch[4]) : null;
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && (ss === null || (ss >= 0 && ss <= 59))) {
+      datePart = timeMatch[1].trim();
+      timeSuffix =
+        ss !== null
+          ? ` ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+          : ` ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    }
+  }
+
   // ISO YYYY-MM-DD or YYYY/MM/DD
-  const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  const isoMatch = datePart.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
     const m = Number(isoMatch[2]);
     const d = Number(isoMatch[3]);
     if (isValidCalendarDate(y, m, d)) {
-      const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}${timeSuffix}`;
       return {
         ok: true,
         isoDate: iso,
@@ -631,20 +710,25 @@ export function parseLocaleDate(
   }
 
   // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY (standard Indonesian date order)
-  const dmyMatch = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
+  const dmyMatch = datePart.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
   if (dmyMatch) {
     const d = Number(dmyMatch[1]);
     const m = Number(dmyMatch[2]);
     let y = Number(dmyMatch[3]);
     if (y < 100) y += y >= 70 ? 1900 : 2000;
     if (isValidCalendarDate(y, m, d)) {
-      const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      return { ok: true, isoDate: iso, wasModified: true, reason: 'Indonesian DD/MM/YYYY to ISO date' };
+      const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}${timeSuffix}`;
+      return {
+        ok: true,
+        isoDate: iso,
+        wasModified: true,
+        reason: timeSuffix ? 'Indonesian DD/MM/YYYY date-time to ISO' : 'Indonesian DD/MM/YYYY to ISO date',
+      };
     }
   }
 
   // DD Mon YYYY (e.g. "15 Agu 2026", "03 Mei 2026", "12 Jan 2026")
-  const namedMatch = s.match(/^(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{2,4})$/);
+  const namedMatch = datePart.match(/^(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{2,4})$/);
   if (namedMatch) {
     const d = Number(namedMatch[1]);
     const monthKey = namedMatch[2].toLowerCase();
@@ -652,7 +736,7 @@ export function parseLocaleDate(
     let y = Number(namedMatch[3]);
     if (y < 100) y += y >= 70 ? 1900 : 2000;
     if (m && isValidCalendarDate(y, m, d)) {
-      const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}${timeSuffix}`;
       return { ok: true, isoDate: iso, wasModified: true, reason: 'Normalized Indonesian month name' };
     }
   }
@@ -667,22 +751,47 @@ function isValidCalendarDate(y: number, m: number, d: number): boolean {
 }
 
 /** Infer column locale preference across all values in a column */
-function inferColumnLocaleHint(cells: RawCell[]): ColumnLocaleHint {
+function inferColumnLocaleHint(cells: RawCell[], header = ''): ColumnLocaleHint {
   let idSignals = 0;
   let usSignals = 0;
+  let singleCommaThreeDigits = 0;
+  let singleCommaThreeDigitsRound = 0;
+  let commaShortDecimals = 0;
 
   for (const cell of cells) {
     if (typeof cell.rawValue !== 'string') continue;
-    const s = cell.rawValue.replace(/[\u00A0\u200B]/g, ' ').trim();
+    const s = cell.rawValue.replace(/[\u00A0\u200B]/g, ' ').trim().replace(/^'/, '').trim();
     if (!s) continue;
 
-    if (/\b(?:rp\.?|idr)\b/i.test(s)) idSignals += 2;
     if (/\d\.\d{3},\d+/.test(s)) idSignals += 2;
     if (/\d\.\d{3}\.\d{3}/.test(s)) idSignals += 2;
-    if (/^\(?-?\d+,\d{1,2}\)?-?$/.test(s)) idSignals += 1;
+    if (/^\(?-?\d+,\d{1,2}\)?-?$/.test(s)) {
+      idSignals += 1;
+      commaShortDecimals += 1;
+    }
 
     if (/\d,\d{3}\.\d+/.test(s)) usSignals += 2;
     if (/\d,\d{3},\d{3}/.test(s)) usSignals += 2;
+    if (/^\(?-?\d+\.\d{1,2}\)?-?$/.test(s)) usSignals += 1;
+
+    // Currency prefix alone only signals Indonesian if it doesn't use US separators
+    if (/\b(?:rp\.?|idr)\b/i.test(s) && !/\d,\d{3}(?:\.\d+)?/.test(s)) {
+      idSignals += 2;
+    }
+
+    // Track comma-thousands candidates without decimals (e.g. "71,800", "9,000")
+    if (/^\(?-?[1-9]\d{0,2},\d{3}\)?-?$/.test(s)) {
+      singleCommaThreeDigits += 1;
+      if (/,\d00\)?-?$/.test(s)) singleCommaThreeDigitsRound += 1;
+    }
+  }
+
+  // If no explicit mixed separator appeared, treat columns of pure "71,800 / 9,000" amounts as US thousands
+  if (usSignals === 0 && idSignals === 0 && singleCommaThreeDigits > 0 && commaShortDecimals === 0) {
+    const headerIsMonetary = MONETARY_OR_NUMERIC_HEADER_PATTERNS.some((re) => re.test(header.trim()));
+    if (headerIsMonetary || singleCommaThreeDigitsRound > 0) {
+      usSignals += 2;
+    }
   }
 
   return {
@@ -696,7 +805,7 @@ export function detectColumnType(
   header: string,
   cells: RawCell[]
 ): { detectedType: EffectiveColumnType; reason: string; hint: ColumnLocaleHint } {
-  const hint = inferColumnLocaleHint(cells);
+  const hint = inferColumnLocaleHint(cells, header);
   const nonEmpty = cells.filter((c) => c.rawType !== 'empty' && c.displayText.trim() !== '');
 
   if (nonEmpty.length === 0) {
@@ -704,7 +813,9 @@ export function detectColumnType(
   }
 
   // 1. Check ID / Barcode / SKU header heuristics first
-  const headerLooksLikeId = ID_HEADER_PATTERNS.some((re) => re.test(header.trim()));
+  const headerTrimmed = header.trim();
+  const headerLooksLikeId = ID_HEADER_PATTERNS.some((re) => re.test(headerTrimmed));
+  const headerLooksMonetary = MONETARY_OR_NUMERIC_HEADER_PATTERNS.some((re) => re.test(headerTrimmed));
   let protectedIdCount = 0;
   for (const cell of nonEmpty) {
     if (typeof cell.rawValue === 'string' && isProtectedIdentifierString(cell.rawValue)) {
@@ -728,7 +839,7 @@ export function detectColumnType(
       hint,
     };
   }
-  if (headerLooksLikeId) {
+  if (headerLooksLikeId && !headerLooksMonetary) {
     return {
       detectedType: 'text',
       reason: 'Header indicates code or identifier',
@@ -930,7 +1041,10 @@ export function normalizeSheet(
           );
           reason = 'Already true Excel number';
         } else {
-          const parsed = parseLocaleNumber(rawCell.rawValue, col.hint);
+          const parsed = parseLocaleNumber(rawCell.rawValue, {
+            ...col.hint,
+            allowDashZero: true,
+          });
           if (parsed.ok && parsed.value !== null) {
             isPercent = Boolean(parsed.isPercent);
             if (isPercent) col.percentCount++;

@@ -132,7 +132,7 @@ export function UploadHero({
               ref={inputRef}
               id="spreadsheet-file-input"
               type="file"
-              accept=".xlsx,.xls,.csv,.tsv"
+              accept=".xlsx,.xls,.csv,.tsv,.html,.htm"
               onChange={handleFileChange}
               className="sr-only"
               aria-label="Upload Excel or CSV spreadsheet file"

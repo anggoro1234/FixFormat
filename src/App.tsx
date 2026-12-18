@@ -73,9 +73,11 @@ export default function App() {
       !ext.endsWith('.xlsx') &&
       !ext.endsWith('.xls') &&
       !ext.endsWith('.csv') &&
-      !ext.endsWith('.tsv')
+      !ext.endsWith('.tsv') &&
+      !ext.endsWith('.html') &&
+      !ext.endsWith('.htm')
     ) {
-      setErrorMessage('Unsupported file type. Please upload an .xlsx, .xls, or .csv spreadsheet.');
+      setErrorMessage('Unsupported file type. Please upload an .xlsx, .xls, .csv, or HTML table export.');
       return;
     }
 
@@ -225,7 +227,7 @@ export default function App() {
           <input
             ref={hiddenFileInputRef}
             type="file"
-            accept=".xlsx,.xls,.csv,.tsv"
+            accept=".xlsx,.xls,.csv,.tsv,.html,.htm"
             className="sr-only"
             aria-label="Choose another spreadsheet file"
             onChange={(e) => {
