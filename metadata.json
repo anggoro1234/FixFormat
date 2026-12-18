@@ -1,0 +1,6 @@
+{
+  "name": "AngkaFix — Indonesian Excel Locale Normalizer",
+  "description": "Convert Indonesian-formatted Excel and CSV files into international formula-safe spreadsheets where numeric columns are true numbers ready for SUM, AVERAGE, and SUMIFS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
